@@ -1,7 +1,4 @@
-# MedNet Ops
-### Smart Hospital Management & Emergency Dispatch Platform
 
-**A unified, real-time platform for hospital resource coordination, emergency management, and ambulance dispatch.**
 # MedNet Ops
 
 ### Smart Hospital Management & Emergency Dispatch Platform
