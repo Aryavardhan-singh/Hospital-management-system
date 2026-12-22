@@ -2,6 +2,34 @@
 ### Smart Hospital Management & Emergency Dispatch Platform
 
 **A unified, real-time platform for hospital resource coordination, emergency management, and ambulance dispatch.**
+# MedNet Ops
+
+### Smart Hospital Management & Emergency Dispatch Platform
+
+**A unified, real-time platform for hospital resource coordination, emergency management, and ambulance dispatch.**
+
+
+
+
+\
+
+
+\<p align="center">
+&#x20; \<a href="YOUR_DEPLOYED_WEBSITE_URL">
+&#x20;   \<img src="[https://img.shields.io/badge/Live%20Demo-Visit%20MedNet%20Ops-2563EB?style=for-the-badge](https://img.shields.io/badge/Live%20Demo-Visit%20MedNet%20Ops-2563EB?style=for-the-badge)" alt="Live Demo"/>
+&#x20; \</a>
+&#x20; \<a href="[https://github.com/Aryavardhan-singh/Hospital-management-system](https://github.com/Aryavardhan-singh/Hospital-management-system)">
+&#x20;   \<img src="[https://img.shields.io/badge/GitHub-Source%20Code-181717?style=for-the-badge&logo=github](https://img.shields.io/badge/GitHub-Source%20Code-181717?style=for-the-badge\&logo=github)" alt="GitHub Repository"/>
+&#x20; \</a>
+\</p>
+
+**Live Application:** [Visit MedNet Ops](YOUR_DEPLOYED_WEBSITE_URL)
+
+**Source Code:** [View GitHub Repository](https://github.com/Aryavardhan-singh/Hospital-management-system)
+
+---
+
+
 
 [![React](https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=black)](https://react.dev/)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5-3178C6?logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
