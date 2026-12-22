@@ -1,19 +1,23 @@
-import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react'
+import { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react'
 import { useTheme } from '@/context/ThemeContext'
 import { Maximize2, Minimize2 } from 'lucide-react'
 import { Map, NavigationControl, Popup, setWorkerUrl } from 'maplibre-gl'
-import { type GeoJSONSource } from 'maplibre-gl'
+import type { GeoJSONSource } from 'maplibre-gl'
 import mapLibreWorkerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?url'
 import 'maplibre-gl/dist/maplibre-gl.css'
 import type { FeatureCollection } from 'geojson'
-import { createAmbulanceModelLayer, type AmbulanceModelLayer } from '@/lib/ambulanceModelLayer'
 
 setWorkerUrl(mapLibreWorkerUrl)
 
-const EMPTY_FEATURE_COLLECTION: FeatureCollection = { type: 'FeatureCollection', features: [] }
+const STREET_STYLE_LIGHT = 'https://tiles.openfreemap.org/styles/liberty'
+const STREET_STYLE_DARK = 'https://tiles.openfreemap.org/styles/dark'
+
+function getStreetStyle(isDark: boolean) {
+  return isDark ? STREET_STYLE_DARK : STREET_STYLE_LIGHT
+}
 
 type MarkerKind = 'citizen' | 'hospital' | 'ambulance'
-type MapMode = 'street' | 'satellite' | '3d'
+type MapMode = 'street' | 'satellite'
 
 export interface MapLibreMapMarker {
   id: string
@@ -40,23 +44,37 @@ interface MapLibreMapViewProps {
   className?: string
   fitMarkersOnLoad?: boolean
   initialZoom?: number
-  /**
-   * When true the 3D ambulance model is rendered in ALL map modes (street,
-   * satellite, 3d), not only when the mode toggle is set to 3D.
-   * Use this for the citizen live-tracking view.
-   */
+  /** Accepted for caller compatibility; flat vector markers are always rendered reliably. */
   alwaysShowModel?: boolean
 }
 
-function drawMarker(kind: MarkerKind, fill: string) {
+const HOSPITAL_COLORS: Record<'green' | 'amber' | 'red', string> = {
+  green: '#0f766e',
+  amber: '#d97706',
+  red: '#e11d48',
+}
+
+const AMBULANCE_COLORS: Record<'idle' | 'enroute' | 'occupied', string> = {
+  idle: '#475569',
+  enroute: '#2563eb',
+  occupied: '#ea580c',
+}
+
+function drawMarker(kind: MarkerKind, fill: string, rank?: number) {
   const canvas = document.createElement('canvas')
-  canvas.width = 48
-  canvas.height = 48
+  canvas.width = 56
+  canvas.height = 56
   const context = canvas.getContext('2d')
   if (!context) throw new Error('Could not draw the map marker.')
 
+  // Soft outer shadow ring for contrast on both light/dark & satellite maps
   context.beginPath()
-  context.arc(24, 24, 21, 0, Math.PI * 2)
+  context.arc(28, 28, 24, 0, Math.PI * 2)
+  context.fillStyle = 'rgba(15, 23, 42, 0.25)'
+  context.fill()
+
+  context.beginPath()
+  context.arc(28, 28, 21, 0, Math.PI * 2)
   context.fillStyle = fill
   context.fill()
   context.lineWidth = 3
@@ -64,52 +82,91 @@ function drawMarker(kind: MarkerKind, fill: string) {
   context.stroke()
 
   if (kind === 'hospital') {
-    context.strokeStyle = '#ffffff'
-    context.lineWidth = 4
-    context.lineCap = 'round'
-    context.beginPath()
-    context.moveTo(24, 15)
-    context.lineTo(24, 33)
-    context.moveTo(15, 24)
-    context.lineTo(33, 24)
-    context.stroke()
+    if (rank != null) {
+      // Draw the rank number directly inside the circle so it never depends on font glyphs
+      context.fillStyle = '#ffffff'
+      context.font = '800 22px system-ui, -apple-system, sans-serif'
+      context.textAlign = 'center'
+      context.textBaseline = 'middle'
+      context.fillText(String(rank), 28, 29)
+    } else {
+      context.strokeStyle = '#ffffff'
+      context.lineWidth = 4
+      context.lineCap = 'round'
+      context.beginPath()
+      context.moveTo(28, 19)
+      context.lineTo(28, 37)
+      context.moveTo(19, 28)
+      context.lineTo(37, 28)
+      context.stroke()
+    }
   } else if (kind === 'ambulance') {
     context.fillStyle = '#ffffff'
     context.beginPath()
-    context.roundRect(10, 18, 19, 13, 2)
-    context.moveTo(29, 21)
-    context.lineTo(35, 21)
-    context.lineTo(39, 26)
-    context.lineTo(39, 31)
+    context.roundRect(14, 22, 19, 13, 2)
+    context.moveTo(33, 25)
+    context.lineTo(39, 25)
+    context.lineTo(43, 30)
+    context.lineTo(43, 35)
+    context.lineTo(33, 35)
     context.closePath()
     context.fill()
     context.fillStyle = fill
     context.beginPath()
-    context.arc(18, 32, 3, 0, Math.PI * 2)
-    context.arc(33, 32, 3, 0, Math.PI * 2)
+    context.arc(22, 36, 3, 0, Math.PI * 2)
+    context.arc(37, 36, 3, 0, Math.PI * 2)
     context.fill()
-    context.strokeStyle = '#ffffff'
-    context.lineWidth = 2
+    context.strokeStyle = fill
+    context.lineWidth = 2.2
     context.beginPath()
-    context.moveTo(18, 21)
-    context.lineTo(18, 28)
-    context.moveTo(14.5, 24.5)
-    context.lineTo(21.5, 24.5)
+    context.moveTo(23.5, 25)
+    context.lineTo(23.5, 32)
+    context.moveTo(20, 28.5)
+    context.lineTo(27, 28.5)
     context.stroke()
   } else {
     context.beginPath()
-    context.arc(24, 24, 7, 0, Math.PI * 2)
+    context.arc(28, 28, 7.5, 0, Math.PI * 2)
     context.fillStyle = '#ffffff'
     context.fill()
   }
 
-  return context.getImageData(0, 0, 48, 48)
+  return context.getImageData(0, 0, 56, 56)
 }
 
 function markerIcon(marker: MapLibreMapMarker) {
   if (marker.kind === 'citizen') return 'citizen-marker'
   if (marker.kind === 'ambulance') return `ambulance-${marker.status ?? 'idle'}`
-  return `hospital-${marker.color ?? 'green'}`
+  const color = marker.color ?? 'green'
+  if (marker.rank != null) return `hospital-${color}-rank-${marker.rank}`
+  return `hospital-${color}`
+}
+
+function ensureMarkerImages(map: Map, markers: MapLibreMapMarker[]) {
+  if (!map.hasImage('citizen-marker')) {
+    map.addImage('citizen-marker', drawMarker('citizen', '#4f46e5'), { pixelRatio: 2 })
+  }
+  ;(['green', 'amber', 'red'] as const).forEach((color) => {
+    const id = `hospital-${color}`
+    if (!map.hasImage(id)) {
+      map.addImage(id, drawMarker('hospital', HOSPITAL_COLORS[color]), { pixelRatio: 2 })
+    }
+  })
+  ;(['idle', 'enroute', 'occupied'] as const).forEach((status) => {
+    const id = `ambulance-${status}`
+    if (!map.hasImage(id)) {
+      map.addImage(id, drawMarker('ambulance', AMBULANCE_COLORS[status]), { pixelRatio: 2 })
+    }
+  })
+  markers.forEach((marker) => {
+    if (marker.kind === 'hospital' && marker.rank != null) {
+      const color = marker.color ?? 'green'
+      const id = `hospital-${color}-rank-${marker.rank}`
+      if (!map.hasImage(id)) {
+        map.addImage(id, drawMarker('hospital', HOSPITAL_COLORS[color], marker.rank), { pixelRatio: 2 })
+      }
+    }
+  })
 }
 
 function markerCollection(markers: MapLibreMapMarker[]): FeatureCollection {
@@ -139,186 +196,191 @@ export const MapLibreMapView = forwardRef<MapLibreMapHandle, MapLibreMapViewProp
       className = '',
       fitMarkersOnLoad = false,
       initialZoom = 12,
-      alwaysShowModel = false,
     },
     ref
   ) {
-  const frameRef = useRef<HTMLDivElement | null>(null)
-  const containerRef = useRef<HTMLDivElement | null>(null)
-  const mapRef = useRef<Map | null>(null)
-  const ambulanceModelRef = useRef<AmbulanceModelLayer | null>(null)
-  const initialViewRef = useRef({ center, initialZoom })
-  const modeRef = useRef<MapMode>('street')
-  const fittedRef = useRef(false)
-  const [mapReady, setMapReady] = useState(false)
-  const [mode, setMode] = useState<MapMode>('street')
-  const { theme } = useTheme()
-  const isDark = theme === 'dark'
-  const [isFullscreen, setIsFullscreen] = useState(false)
+    const { theme } = useTheme()
+    const isDark = theme === 'dark'
 
-  // Dynamic style switch on theme change
+    const frameRef = useRef<HTMLDivElement | null>(null)
+    const containerRef = useRef<HTMLDivElement | null>(null)
+    const mapRef = useRef<Map | null>(null)
+    const disposedRef = useRef(false)
+    const initialViewRef = useRef({ center, initialZoom })
+    const initialStyleRef = useRef(getStreetStyle(isDark))
+    const appliedStyleRef = useRef(getStreetStyle(isDark))
+    const modeRef = useRef<MapMode>('street')
+    const isDarkRef = useRef(isDark)
+    const fittedRef = useRef(false)
 
-  useEffect(() => {
-    const map = mapRef.current
-    if (!mapReady || !map) return
-    if (mode === 'street') {
-      map.setStyle(isDark ? 'https://tiles.openfreemap.org/styles/dark' : 'https://tiles.openfreemap.org/styles/liberty')
-    }
-  }, [isDark, mapReady, mode])
+    const [mapReady, setMapReady] = useState(false)
+    const [mode, setMode] = useState<MapMode>('street')
+    const [isFullscreen, setIsFullscreen] = useState(false)
 
-  const points = useMemo(() => markerCollection(markers), [markers])
-  const route = useMemo<FeatureCollection>(() => ({
-    type: 'FeatureCollection',
-    features: routeCoordinates.length > 1
-      ? [{
-          type: 'Feature',
-          properties: {},
-          geometry: {
-            type: 'LineString',
-            coordinates: routeCoordinates.map(([latitude, longitude]) => [longitude, latitude]),
+    const points = useMemo(() => markerCollection(markers), [markers])
+    const route = useMemo<FeatureCollection>(() => ({
+      type: 'FeatureCollection',
+      features: routeCoordinates.length > 1
+        ? [{
+            type: 'Feature',
+            properties: {},
+            geometry: {
+              type: 'LineString',
+              coordinates: routeCoordinates.map(([latitude, longitude]) => [longitude, latitude]),
+            },
+          }]
+        : [],
+    }), [routeCoordinates])
+
+    const markersRef = useRef(markers)
+    const pointsRef = useRef(points)
+    const routeRef = useRef(route)
+
+    useEffect(() => {
+      markersRef.current = markers
+      pointsRef.current = points
+      routeRef.current = route
+    }, [markers, points, route])
+
+    useEffect(() => {
+      isDarkRef.current = isDark
+    }, [isDark])
+
+    const setupCustomLayers = useCallback((map: Map) => {
+      if (disposedRef.current) return
+      ensureMarkerImages(map, markersRef.current)
+
+      const styleLayers = map.getStyle()?.layers ?? []
+      const beforeLabels = styleLayers.find((layer) => layer.type === 'symbol')?.id
+
+      if (!map.getSource('citizen-satellite')) {
+        map.addSource('citizen-satellite', {
+          type: 'raster',
+          tiles: ['https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}'],
+          tileSize: 256,
+          maxzoom: 19,
+          attribution: 'Tiles © Esri, Maxar, Earthstar Geographics, and the GIS User Community',
+        })
+      }
+      if (!map.getLayer('citizen-satellite-layer')) {
+        map.addLayer(
+          {
+            id: 'citizen-satellite-layer',
+            type: 'raster',
+            source: 'citizen-satellite',
+            layout: { visibility: modeRef.current === 'satellite' ? 'visible' : 'none' },
           },
-        }]
-      : [],
-  }), [routeCoordinates])
-
-  // Expose flyToAmbulance() to parent components via ref
-  useImperativeHandle(ref, () => ({
-    flyToAmbulance() {
-      const map = mapRef.current
-      if (!map) return
-      const ambulance = markers.find((m) => m.kind === 'ambulance')
-      if (!ambulance) return
-      map.flyTo({
-        center: [ambulance.lng, ambulance.lat],
-        zoom: 15,
-        speed: 1.4,
-        curve: 1.4,
-        duration: 1200,
-      })
-    },
-  }), [markers])
-
-  useEffect(() => {
-    const updateFullscreen = () => setIsFullscreen(document.fullscreenElement === frameRef.current)
-    document.addEventListener('fullscreenchange', updateFullscreen)
-    return () => document.removeEventListener('fullscreenchange', updateFullscreen)
-  }, [])
-
-  useEffect(() => {
-    if (!containerRef.current) return
-    let disposed = false
-    const [latitude, longitude] = initialViewRef.current.center
-    const map = new Map({
-      container: containerRef.current,
-      style: isDark ? 'https://tiles.openfreemap.org/styles/dark' : 'https://tiles.openfreemap.org/styles/liberty',
-      center: [longitude, latitude],
-      zoom: initialViewRef.current.initialZoom,
-    })
-    mapRef.current = map
-    map.addControl(new NavigationControl(), 'top-right')
-
-    map.once('load', () => {
-      if (disposed) return
-      map.addImage('citizen-marker', drawMarker('citizen', '#4f46e5'), { pixelRatio: 2 })
-      map.addImage('hospital-green', drawMarker('hospital', '#0f766e'), { pixelRatio: 2 })
-      map.addImage('hospital-amber', drawMarker('hospital', '#d97706'), { pixelRatio: 2 })
-      map.addImage('hospital-red', drawMarker('hospital', '#e11d48'), { pixelRatio: 2 })
-      map.addImage('ambulance-idle', drawMarker('ambulance', '#475569'), { pixelRatio: 2 })
-      map.addImage('ambulance-enroute', drawMarker('ambulance', '#2563eb'), { pixelRatio: 2 })
-      map.addImage('ambulance-occupied', drawMarker('ambulance', '#ea580c'), { pixelRatio: 2 })
-
-      const beforeLabels = map.getStyle().layers.find((layer) => layer.type === 'symbol')?.id
-      map.addSource('citizen-satellite', {
-        type: 'raster',
-        tiles: ['https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}'],
-        tileSize: 256,
-        maxzoom: 19,
-        attribution: 'Tiles © Esri, Maxar, Earthstar Geographics, and the GIS User Community',
-      })
-      map.addLayer({
-        id: 'citizen-satellite-layer',
-        type: 'raster',
-        source: 'citizen-satellite',
-        layout: { visibility: modeRef.current === 'street' ? 'none' : 'visible' },
-      }, beforeLabels)
-
-      map.addSource('citizen-terrain', {
-        type: 'raster-dem',
-        tiles: ['https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png'],
-        tileSize: 256,
-        maxzoom: 15,
-        encoding: 'terrarium',
-        attribution: 'Elevation data © AWS Terrain Tiles',
-      })
-
-      const styleLayers = map.getStyle().layers
-      const vectorSource = Object.entries(map.getStyle().sources).find(([, source]) => source.type === 'vector')?.[0]
-      const buildingLayer = styleLayers.find(
-        (layer) => (layer as { 'source-layer'?: string })['source-layer'] === 'building'
-      ) as ({ 'source-layer'?: string } | undefined)
-      const buildingSourceLayer = buildingLayer?.['source-layer']
-      if (vectorSource && buildingSourceLayer) {
-        map.addLayer({
-          id: 'citizen-buildings-3d',
-          type: 'fill-extrusion',
-          source: vectorSource,
-          'source-layer': buildingSourceLayer,
-          minzoom: 14,
-          filter: ['any', ['has', 'render_height'], ['has', 'height']],
-          paint: {
-            'fill-extrusion-color': '#94a3b8',
-            'fill-extrusion-height': ['coalesce', ['to-number', ['get', 'render_height']], ['to-number', ['get', 'height']], 8],
-            'fill-extrusion-base': ['coalesce', ['to-number', ['get', 'render_min_height']], ['to-number', ['get', 'min_height']], 0],
-            'fill-extrusion-opacity': 0.78,
-          },
-          layout: { visibility: modeRef.current === '3d' ? 'visible' : 'none' },
-        }, beforeLabels)
+          beforeLabels
+        )
       }
 
-      map.addSource('citizen-points', { type: 'geojson', data: EMPTY_FEATURE_COLLECTION })
-      map.addLayer({
-        id: 'citizen-point-icons',
-        type: 'symbol',
-        source: 'citizen-points',
-        layout: {
-          'icon-image': ['get', 'icon'],
-          'icon-size': 0.78,
-          'icon-allow-overlap': true,
-          'icon-ignore-placement': true,
-        },
+      if (!map.getSource('citizen-route')) {
+        map.addSource('citizen-route', { type: 'geojson', data: routeRef.current })
+      } else {
+        (map.getSource('citizen-route') as GeoJSONSource).setData(routeRef.current)
+      }
+
+      const routeColor = isDarkRef.current || modeRef.current === 'satellite' ? '#2dd4bf' : '#0f766e'
+      if (!map.getLayer('citizen-route-casing')) {
+        map.addLayer({
+          id: 'citizen-route-casing',
+          type: 'line',
+          source: 'citizen-route',
+          layout: { 'line-cap': 'round', 'line-join': 'round' },
+          paint: {
+            'line-color': isDarkRef.current || modeRef.current === 'satellite' ? '#0f172a' : '#ffffff',
+            'line-width': 8,
+            'line-opacity': 0.75,
+          },
+        })
+      }
+      if (!map.getLayer('citizen-route-line')) {
+        map.addLayer({
+          id: 'citizen-route-line',
+          type: 'line',
+          source: 'citizen-route',
+          layout: { 'line-cap': 'round', 'line-join': 'round' },
+          paint: { 'line-color': routeColor, 'line-width': 4.5, 'line-opacity': 0.95 },
+        })
+      }
+
+      if (!map.getSource('citizen-points')) {
+        map.addSource('citizen-points', { type: 'geojson', data: pointsRef.current })
+      } else {
+        (map.getSource('citizen-points') as GeoJSONSource).setData(pointsRef.current)
+      }
+
+      if (!map.getLayer('citizen-point-icons')) {
+        map.addLayer({
+          id: 'citizen-point-icons',
+          type: 'symbol',
+          source: 'citizen-points',
+          layout: {
+            'icon-image': ['get', 'icon'],
+            'icon-size': 0.95,
+            'icon-allow-overlap': true,
+            'icon-ignore-placement': true,
+          },
+        })
+      }
+    }, [])
+
+    // Expose flyToAmbulance() to parent components via ref
+    useImperativeHandle(ref, () => ({
+      flyToAmbulance() {
+        const map = mapRef.current
+        if (!map) return
+        const ambulance = markersRef.current.find((m) => m.kind === 'ambulance')
+        if (!ambulance) return
+        map.flyTo({
+          center: [ambulance.lng, ambulance.lat],
+          zoom: 15,
+          speed: 1.4,
+          curve: 1.4,
+          duration: 1000,
+        })
+      },
+    }), [])
+
+    useEffect(() => {
+      const updateFullscreen = () => setIsFullscreen(document.fullscreenElement === frameRef.current)
+      document.addEventListener('fullscreenchange', updateFullscreen)
+      return () => document.removeEventListener('fullscreenchange', updateFullscreen)
+    }, [])
+
+    // Create map once
+    useEffect(() => {
+      if (!containerRef.current) return
+      disposedRef.current = false
+      const [latitude, longitude] = initialViewRef.current.center
+      const map = new Map({
+        container: containerRef.current,
+        style: initialStyleRef.current,
+        center: [longitude, latitude],
+        zoom: initialViewRef.current.initialZoom,
       })
-      map.addLayer({
-        id: 'citizen-point-ranks',
-        type: 'symbol',
-        source: 'citizen-points',
-        filter: ['all', ['==', ['get', 'kind'], 'hospital'], ['!=', ['get', 'rank'], '']],
-        layout: {
-          'text-field': ['get', 'rank'],
-          'text-size': 11,
-          'text-font': ['Open Sans Bold'],
-          'text-allow-overlap': true,
-          'text-ignore-placement': true,
-        },
-        paint: { 'text-color': '#ffffff' },
-      })
-      map.addSource('citizen-route', { type: 'geojson', data: EMPTY_FEATURE_COLLECTION })
-      map.addLayer({
-        id: 'citizen-route-line',
-        type: 'line',
-        source: 'citizen-route',
-        paint: { 'line-color': '#0f766e', 'line-width': 5, 'line-opacity': 0.9 },
+      mapRef.current = map
+      map.addControl(new NavigationControl({ showCompass: false }), 'top-right')
+
+      map.once('load', () => {
+        if (disposedRef.current) return
+        setupCustomLayers(map)
+        setMapReady(true)
       })
 
       map.on('click', 'citizen-point-icons', (event) => {
         const properties = event.features?.[0]?.properties
         if (!properties) return
         const content = document.createElement('div')
-        content.className = 'space-y-1'
+        content.style.color = '#0f172a'
+        content.style.fontSize = '12px'
         const title = document.createElement('strong')
         title.textContent = String(properties.title)
         content.append(title)
         if (properties.detail) {
           const detail = document.createElement('p')
+          detail.style.marginTop = '4px'
+          detail.style.color = '#475569'
           detail.textContent = String(properties.detail)
           content.append(detail)
         }
@@ -327,131 +389,141 @@ export const MapLibreMapView = forwardRef<MapLibreMapHandle, MapLibreMapViewProp
           .setDOMContent(content)
           .addTo(map)
       })
-      map.on('mouseenter', 'citizen-point-icons', () => { map.getCanvas().style.cursor = 'pointer' })
-      map.on('mouseleave', 'citizen-point-icons', () => { map.getCanvas().style.cursor = '' })
+      map.on('mouseenter', 'citizen-point-icons', () => {
+        map.getCanvas().style.cursor = 'pointer'
+      })
+      map.on('mouseleave', 'citizen-point-icons', () => {
+        map.getCanvas().style.cursor = ''
+      })
 
-      setMapReady(true)
-    })
-
-    return () => {
-      disposed = true
-      map.remove()
-      mapRef.current = null
-      setMapReady(false)
-    }
-  }, [])
-
-  useEffect(() => {
-    modeRef.current = mode
-    const map = mapRef.current
-    if (!mapReady || !map) return
-
-    map.setLayoutProperty('citizen-satellite-layer', 'visibility', mode === 'street' ? 'none' : 'visible')
-    if (map.getLayer('citizen-buildings-3d')) {
-      map.setLayoutProperty('citizen-buildings-3d', 'visibility', mode === '3d' ? 'visible' : 'none')
-    }
-    map.setTerrain(mode === '3d' ? { source: 'citizen-terrain', exaggeration: 1.15 } : null)
-    map.easeTo({
-      pitch: mode === '3d' ? 56 : 0,
-      bearing: mode === '3d' ? -16 : 0,
-      duration: 500,
-    })
-  }, [mapReady, mode])
-
-  useEffect(() => {
-    if (!mapReady) return
-    const source = mapRef.current?.getSource('citizen-points') as GeoJSONSource | undefined
-    source?.setData(points)
-  }, [mapReady, points])
-
-  useEffect(() => {
-    if (!mapReady) return
-    const source = mapRef.current?.getSource('citizen-route') as GeoJSONSource | undefined
-    source?.setData(route)
-  }, [mapReady, route])
-
-  // 3D ambulance model: show in '3d' mode always; also in all modes when alwaysShowModel=true
-  useEffect(() => {
-    const map = mapRef.current
-    if (!mapReady || !map) return
-
-    const ambulance = markers.find((marker) => marker.kind === 'ambulance')
-    const shouldShowModel = ambulance && (alwaysShowModel || mode === '3d')
-
-    if (!shouldShowModel) {
-      if (ambulanceModelRef.current) {
-        if (map.getLayer(ambulanceModelRef.current.id)) map.removeLayer(ambulanceModelRef.current.id)
-        ambulanceModelRef.current = null
+      return () => {
+        disposedRef.current = true
+        map.remove()
+        mapRef.current = null
+        setMapReady(false)
       }
-      // Restore the flat ambulance icon when model is hidden
-      map.setFilter('citizen-point-icons', null)
-      return
+    }, [setupCustomLayers])
+
+    // Switch street base style ONLY when theme actually changes, then re-attach all layers
+    useEffect(() => {
+      const map = mapRef.current
+      if (!mapReady || !map) return
+      const targetStyle = getStreetStyle(isDark)
+      if (appliedStyleRef.current === targetStyle) return
+
+      appliedStyleRef.current = targetStyle
+      map.once('style.load', () => {
+        if (!disposedRef.current) setupCustomLayers(map)
+      })
+      map.setStyle(targetStyle)
+    }, [isDark, mapReady, setupCustomLayers])
+
+    // Switch between Street and Satellite WITHOUT calling setStyle()
+    useEffect(() => {
+      modeRef.current = mode
+      const map = mapRef.current
+      if (!mapReady || !map) return
+
+      if (map.getLayer('citizen-satellite-layer')) {
+        map.setLayoutProperty(
+          'citizen-satellite-layer',
+          'visibility',
+          mode === 'satellite' ? 'visible' : 'none'
+        )
+      }
+      const useLightStroke = isDarkRef.current || mode === 'satellite'
+      if (map.getLayer('citizen-route-line')) {
+        map.setPaintProperty('citizen-route-line', 'line-color', useLightStroke ? '#2dd4bf' : '#0f766e')
+      }
+      if (map.getLayer('citizen-route-casing')) {
+        map.setPaintProperty('citizen-route-casing', 'line-color', useLightStroke ? '#0f172a' : '#ffffff')
+      }
+    }, [mapReady, mode])
+
+    // Keep markers & dynamic ranked icons in sync
+    useEffect(() => {
+      const map = mapRef.current
+      if (!mapReady || !map) return
+      ensureMarkerImages(map, markers)
+      const source = map.getSource('citizen-points') as GeoJSONSource | undefined
+      source?.setData(points)
+    }, [mapReady, markers, points])
+
+    // Keep route line in sync
+    useEffect(() => {
+      if (!mapReady) return
+      const source = mapRef.current?.getSource('citizen-route') as GeoJSONSource | undefined
+      source?.setData(route)
+    }, [mapReady, route])
+
+    // Fit map bounds once markers are loaded
+    useEffect(() => {
+      if (!mapReady || !fitMarkersOnLoad || fittedRef.current || markers.length < 2) return
+      const longitudes = markers.map((marker) => marker.lng)
+      const latitudes = markers.map((marker) => marker.lat)
+      mapRef.current?.fitBounds(
+        [[Math.min(...longitudes), Math.min(...latitudes)], [Math.max(...longitudes), Math.max(...latitudes)]],
+        { padding: 52, maxZoom: 15, duration: 500 }
+      )
+      fittedRef.current = true
+    }, [mapReady, fitMarkersOnLoad, markers])
+
+    const toggleFullscreen = async () => {
+      if (!frameRef.current) return
+      if (document.fullscreenElement === frameRef.current) await document.exitFullscreen()
+      else await frameRef.current.requestFullscreen()
     }
 
-    if (!ambulanceModelRef.current) {
-      ambulanceModelRef.current = createAmbulanceModelLayer()
-      map.addLayer(ambulanceModelRef.current)
-    }
-    ambulanceModelRef.current.updatePosition({
-      longitude: ambulance.lng,
-      latitude: ambulance.lat,
-      heading: ambulance.heading ?? 0,
+    const buttonStyle = (selected: boolean, separated: boolean) => ({
+      padding: '7px 11px',
+      border: 0,
+      borderLeft: separated ? `1px solid ${isDark ? '#334155' : '#d1d5db'}` : 0,
+      background: selected ? (isDark ? '#4f46e5' : '#0f172a') : (isDark ? '#0f172a' : '#ffffff'),
+      color: selected ? '#ffffff' : (isDark ? '#e2e8f0' : '#334155'),
+      fontSize: 12,
+      fontWeight: 700,
+      cursor: 'pointer',
+      whiteSpace: 'nowrap' as const,
     })
-    ambulanceModelRef.current.setVisible(true)
 
-    // Hide the flat ambulance icon so they don't stack
-    map.setFilter('citizen-point-icons', ['!=', ['get', 'kind'], 'ambulance'])
-  }, [mapReady, markers, mode, alwaysShowModel])
-
-  useEffect(() => {
-    if (!mapReady || !fitMarkersOnLoad || fittedRef.current || markers.length < 2) return
-    const longitudes = markers.map((marker) => marker.lng)
-    const latitudes = markers.map((marker) => marker.lat)
-    mapRef.current?.fitBounds(
-      [[Math.min(...longitudes), Math.min(...latitudes)], [Math.max(...longitudes), Math.max(...latitudes)]],
-      { padding: 48, maxZoom: 15, duration: 500 }
-    )
-    fittedRef.current = true
-  }, [mapReady, fitMarkersOnLoad, markers])
-
-  const toggleFullscreen = async () => {
-    if (!frameRef.current) return
-    if (document.fullscreenElement === frameRef.current) await document.exitFullscreen()
-    else await frameRef.current.requestFullscreen()
-  }
-
-  const buttonStyle = (selected: boolean, separated: boolean) => ({
-    padding: '7px 10px',
-    border: 0,
-    borderLeft: separated ? '1px solid #d1d5db' : 0,
-    background: selected ? '#0f172a' : '#ffffff',
-    color: selected ? '#ffffff' : '#334155',
-    fontSize: 12,
-    fontWeight: 700,
-    cursor: 'pointer',
-    whiteSpace: 'nowrap' as const,
-  })
-
-  return (
-    <div
-      ref={frameRef}
-      className={`relative h-full min-h-[320px] w-full overflow-hidden rounded-2xl border border-slate-200 bg-slate-100 ${isFullscreen ? 'h-screen w-screen rounded-none' : ''} ${className}`}
-    >
-      <div ref={containerRef} className="h-full w-full" />
-      <div role="group" aria-label="Map controls" className="absolute left-3 top-3 z-10 flex overflow-hidden rounded-lg border border-slate-300 bg-white shadow-md">
-        <button type="button" aria-pressed={mode === 'street'} style={buttonStyle(mode === 'street', false)} onClick={() => setMode('street')}>Street</button>
-        <button type="button" aria-pressed={mode === 'satellite'} style={buttonStyle(mode === 'satellite', true)} onClick={() => setMode('satellite')}>Satellite</button>
-        <button type="button" aria-pressed={mode === '3d'} style={buttonStyle(mode === '3d', true)} onClick={() => setMode('3d')}>3D</button>
-        <button
-          type="button"
-          onClick={() => void toggleFullscreen()}
-          aria-label={isFullscreen ? 'Exit full screen map' : 'Open full screen map'}
-          title={isFullscreen ? 'Exit full screen' : 'Full screen map'}
-          style={{ ...buttonStyle(isFullscreen, true), width: 36, padding: 8 }}
+    return (
+      <div
+        ref={frameRef}
+        className={`relative h-full min-h-[320px] w-full overflow-hidden rounded-2xl border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-900 ${isFullscreen ? 'h-screen w-screen rounded-none' : ''} ${className}`}
+      >
+        <div ref={containerRef} className="h-full w-full" />
+        <div
+          role="group"
+          aria-label="Map controls"
+          className="absolute left-3 top-3 z-10 flex overflow-hidden rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-md"
         >
-          {isFullscreen ? <Minimize2 className="h-4 w-4" /> : <Maximize2 className="h-4 w-4" />}
-        </button>
+          <button
+            type="button"
+            aria-pressed={mode === 'street'}
+            style={buttonStyle(mode === 'street', false)}
+            onClick={() => setMode('street')}
+          >
+            Street
+          </button>
+          <button
+            type="button"
+            aria-pressed={mode === 'satellite'}
+            style={buttonStyle(mode === 'satellite', true)}
+            onClick={() => setMode('satellite')}
+          >
+            Satellite
+          </button>
+          <button
+            type="button"
+            onClick={() => void toggleFullscreen()}
+            aria-label={isFullscreen ? 'Exit full screen map' : 'Open full screen map'}
+            title={isFullscreen ? 'Exit full screen' : 'Full screen map'}
+            style={{ ...buttonStyle(isFullscreen, true), width: 36, padding: 8, display: 'inline-flex', alignItems: 'center', justifyContent: 'center' }}
+          >
+            {isFullscreen ? <Minimize2 className="h-4 w-4" /> : <Maximize2 className="h-4 w-4" />}
+          </button>
+        </div>
       </div>
-    </div>
-  )
-})
+    )
+  }
+)
